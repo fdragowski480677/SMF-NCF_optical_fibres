@@ -1,0 +1,178 @@
+﻿"""
+report.py
+=========
+Executive Summary: formatted console table comparing
+  (A) Direct SMF-28 exit  vs
+  (B) SMF-28 + NCF (optimal x_opt)
+
+Printed after the sweep completes.
+"""
+
+from __future__ import annotations
+import math
+from fiber_expander.core import (
+    CFG, SimConfig, FiberExpanderEngine,
+    PropagationResult, SweepResult,
+    far_field_divergence, peak_intensity,
+)
+
+
+_SEP  = "=" * 72
+_SEP2 = "-" * 72
+_COL  = 26   # label column width
+_VAL  = 20   # value column width
+
+
+def _row(label: str, smf_val: str, ncf_val: str, unit: str = "") -> str:
+    lbl  = f"  {label:<{_COL}}"
+    v1   = f"{smf_val:>{_VAL}}"
+    v2   = f"{ncf_val:>{_VAL}}"
+    u    = f"  {unit}" if unit else ""
+    return f"{lbl}{v1}{v2}{u}"
+
+
+def _fmt(v: float, fmt: str = ".4f") -> str:
+    return format(v, fmt)
+
+
+def print_executive_summary(
+    res_smf:  PropagationResult,
+    res_ncf:  PropagationResult,
+    sweep:    SweepResult,
+    cfg:      SimConfig = CFG,
+) -> None:
+    """
+    Print a formatted executive-summary comparison table to stdout.
+
+    Parameters
+    ----------
+    res_smf  : PropagationResult for x_NCF = 0 (direct SMF exit)
+    res_ncf  : PropagationResult for x_NCF = x_opt (optimal expansion)
+    sweep    : SweepResult from engine.sweep()
+    cfg      : SimConfig
+    """
+    lam   = cfg.lambda_0
+    n_air = cfg.air.n
+    n_smf = cfg.smf.n
+    w0    = cfg.smf.w0
+
+    # --- Derived SMF-direct values
+    theta_smf_deg = math.degrees(far_field_divergence(w0, n_air, lam))
+    z_R_smf_mm    = math.pi * w0**2 * n_air / lam * 1e3
+    I0_smf        = peak_intensity(w0, cfg.p_total)          # W/m^2
+    R_F_ncf_air   = ((cfg.ncf.n - n_air) / (cfg.ncf.n + n_air))**2
+
+    # --- Derived NCF-optimal values
+    w_opt         = res_ncf.w_facet
+    theta_ncf_deg = math.degrees(res_ncf.theta_FF)
+    z_R_ncf_mm    = res_ncf.z_R_air * 1e3
+    I0_ncf        = peak_intensity(w_opt, cfg.p_total)       # W/m^2
+    expansion     = w_opt / w0
+    intensity_red = (w0 / w_opt)**2   # = (w0/w_opt)^2 for Gaussian
+
+    print()
+    print(_SEP)
+    print("  EXECUTIVE SUMMARY  --  Fiber End-Cap Beam Expander")
+    print(f"  SMF-28 + NCF (coreless) -> Air   |   lambda = {lam*1e9:.0f} nm")
+    print(_SEP)
+    print(f"  {'Parameter':<{_COL}}{'Direct SMF-28':>{_VAL}}{'SMF + NCF (x_opt)':>{_VAL}}  Unit")
+    print(_SEP2)
+
+    # Geometry
+    print("  [ Geometry ]")
+    print(_row("NCF length x",
+               "0.000",
+               _fmt(sweep.x_opt * 1e3),
+               "mm"))
+    print(_row("NCF safety OK",
+               "N/A",
+               str(res_ncf.safety_ok)))
+    print(_row("max w in NCF",
+               "N/A",
+               _fmt(res_ncf.max_w_in_ncf * 1e6, ".2f"),
+               "um  (limit 50.0 um)"))
+    print(_SEP2)
+
+    # Beam at exit facet
+    print("  [ Beam at Exit Facet ]")
+    print(_row("Mode-field diameter (MFD)",
+               _fmt(w0 * 2e6, ".2f"),
+               _fmt(w_opt * 2e6, ".2f"),
+               "um"))
+    print(_row("Beam radius w_facet",
+               _fmt(w0 * 1e6, ".4f"),
+               _fmt(w_opt * 1e6, ".4f"),
+               "um"))
+    print(_row("Expansion ratio w/w0",
+               "1.000",
+               _fmt(expansion, ".2f"),
+               "x"))
+    print(_row("Wavefront radius R_facet",
+               "inf",
+               _fmt(res_ncf.R_facet * 1e3, ".4f"),
+               "mm"))
+    print(_SEP2)
+
+    # Far-field
+    print("  [ Far-Field Propagation ]")
+    print(_row("Divergence half-angle theta_FF",
+               _fmt(theta_smf_deg, ".4f"),
+               _fmt(theta_ncf_deg, ".4f"),
+               "deg"))
+    print(_row("Divergence reduction",
+               "1.00x",
+               _fmt(theta_smf_deg / theta_ncf_deg, ".2f") + "x",
+               ""))
+    print(_row("Rayleigh range z_R (in air)",
+               _fmt(z_R_smf_mm, ".4f"),
+               _fmt(z_R_ncf_mm, ".4f"),
+               "mm"))
+    print(_SEP2)
+
+    # Intensity
+    print("  [ Intensity at Facet  (P_total = 1 W normalised) ]")
+    I_smf_MW = I0_smf / 1e10
+    I_ncf_MW = I0_ncf / 1e10
+    print(_row("Peak intensity I_peak",
+               _fmt(I_smf_MW, ".4f"),
+               _fmt(I_ncf_MW, ".6f"),
+               "MW/cm^2"))
+    print(_row("Intensity reduction factor",
+               "1.000",
+               _fmt(intensity_red, ".2e"),
+               f"  ({10*math.log10(intensity_red):.1f} dB)"))
+    print(_SEP2)
+
+    # Reflection / return loss
+    print("  [ Reflections ]")
+    print(_row("R_Fresnel  SMF->NCF",
+               _fmt(0.0, ".4f"),
+               _fmt(res_ncf.R_fresnel_smf_ncf * 100, ".4f"),
+               "%  (same glass -> 0)"))
+    print(_row("R_Fresnel  NCF->Air",
+               _fmt(R_F_ncf_air * 100, ".4f"),
+               _fmt(res_ncf.R_fresnel_ncf_air * 100, ".4f"),
+               "%"))
+    print(_row("Overlap eta_return",
+               "1.0000",
+               _fmt(res_ncf.eta_return, ".6f"),
+               ""))
+    print(_row("Return Loss",
+               _fmt(-10*math.log10(R_F_ncf_air * 1.0), ".2f"),
+               _fmt(res_ncf.return_loss_dB, ".2f"),
+               "dB  (higher = better)"))
+    print(_SEP)
+
+    # Key takeaways
+    print("  KEY TAKEAWAYS:")
+    print(f"    * Beam MFD expanded from {w0*2e6:.1f} um to {w_opt*2e6:.1f} um  "
+          f"({expansion:.1f}x expansion)")
+    print(f"    * Far-field divergence reduced {theta_smf_deg/theta_ncf_deg:.1f}x "
+          f"({theta_smf_deg:.3f}deg -> {theta_ncf_deg:.3f}deg)")
+    print(f"    * Facet intensity reduced {1/intensity_red:.0f}x  "
+          f"({10*math.log10(intensity_red):.1f} dB) -> improved LIDT safety")
+    print(f"    * Return loss improved from {-10*math.log10(R_F_ncf_air):.1f} dB "
+          f"to {res_ncf.return_loss_dB:.1f} dB")
+    print(f"    * Optimal NCF length: x_opt = {sweep.x_opt*1e3:.2f} mm")
+    print(_SEP)
+    print()
