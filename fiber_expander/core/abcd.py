@@ -1,4 +1,4 @@
-﻿"""
+"""
 abcd.py
 =======
 ABCD ray-transfer matrix algebra for Gaussian beam (q-parameter) propagation.

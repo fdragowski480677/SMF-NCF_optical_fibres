@@ -1,4 +1,4 @@
-﻿"""
+"""
 run_analysis.py
 ===============
 Entry-point: run sweep, build 4-panel figure, and save to disk.

@@ -1,4 +1,4 @@
-﻿"""
+"""
 report.py
 =========
 Executive Summary: formatted console table comparing
@@ -66,6 +66,9 @@ def print_executive_summary(
     w_opt         = res_ncf.w_facet
     theta_ncf_deg = math.degrees(res_ncf.theta_FF)
     z_R_ncf_mm    = res_ncf.z_R_air * 1e3
+    w_far_smf     = float(res_smf.air_zone.w[-1])
+    w_far_ncf     = float(res_ncf.air_zone.w[-1])
+    d_far_mm      = (res_ncf.air_zone.z[-1] - res_ncf.air_zone.z[0]) * 1e3
     I0_ncf        = peak_intensity(w_opt, cfg.p_total)       # W/m^2
     expansion     = w_opt / w0
     intensity_red = (w0 / w_opt)**2   # = (w0/w_opt)^2 for Gaussian
@@ -90,7 +93,7 @@ def print_executive_summary(
     print(_row("max w in NCF",
                "N/A",
                _fmt(res_ncf.max_w_in_ncf * 1e6, ".2f"),
-               "um  (limit 50.0 um)"))
+               f"um  (limit {cfg.ncf.safety_factor*cfg.ncf.R*1e6:.1f} um)"))
     print(_SEP2)
 
     # Beam at exit facet
@@ -127,6 +130,18 @@ def print_executive_summary(
                _fmt(z_R_smf_mm, ".4f"),
                _fmt(z_R_ncf_mm, ".4f"),
                "mm"))
+    print(_row("True waist radius in air",
+               _fmt(w0 * 1e6, ".4f"),
+               _fmt(res_ncf.w0_air * 1e6, ".4f"),
+               "um  (invariant)"))
+    print(_row("Waist position vs facet",
+               _fmt(0.0, ".4f"),
+               _fmt(res_ncf.z_waist_air * 1e3, ".4f"),
+               "mm  (<0: behind facet)"))
+    print(_row(f"Beam radius {d_far_mm:.1f} mm after facet",
+               _fmt(w_far_smf * 1e6, ".1f"),
+               _fmt(w_far_ncf * 1e6, ".1f"),
+               "um"))
     print(_SEP2)
 
     # Intensity
@@ -167,8 +182,9 @@ def print_executive_summary(
     print("  KEY TAKEAWAYS:")
     print(f"    * Beam MFD expanded from {w0*2e6:.1f} um to {w_opt*2e6:.1f} um  "
           f"({expansion:.1f}x expansion)")
-    print(f"    * Far-field divergence reduced {theta_smf_deg/theta_ncf_deg:.1f}x "
-          f"({theta_smf_deg:.3f}deg -> {theta_ncf_deg:.3f}deg)")
+    print(f"    * Far-field half-angle is unchanged ({theta_ncf_deg:.3f} deg): a flat "
+          f"interface keeps the waist radius, so the NCF is an *intensity* / "
+          f"back-reflection expander, not a collimator")
     print(f"    * Facet intensity reduced {1/intensity_red:.0f}x  "
           f"({10*math.log10(intensity_red):.1f} dB) -> improved LIDT safety")
     print(f"    * Return loss improved from {-10*math.log10(R_F_ncf_air):.1f} dB "
@@ -176,3 +192,30 @@ def print_executive_summary(
     print(f"    * Optimal NCF length: x_opt = {sweep.x_opt*1e3:.2f} mm")
     print(_SEP)
     print()
+
+
+def print_wave_summary(w, abcd=None) -> None:
+    """Console summary of a wave-optics WaveResult (any beam shape)."""
+    import numpy as np
+    k_f = int(np.where(~w.in_air)[0][-1])     # last sample inside the NCF (the facet)
+    print(_SEP2)
+    print(f"  WAVE-OPTICS SUMMARY  --  {w.beam.label}")
+    print(_SEP2)
+    print(f"  grid                      {w.grid.n} x {w.grid.n}, dx = {w.grid.dx*1e6:.2f} um, "
+          f"window = {w.grid.window*1e3:.2f} mm")
+    print(f"  beam quality M2 (x, y)    {w.m2x:.3f}, {w.m2y:.3f}")
+    print(f"  launch radius w0 (2nd mom) {w.w0_eff*1e6:.2f} um")
+    print(f"  radius at facet           {w.w_eff[k_f]*1e6:.2f} um   "
+          f"(wx {w.wx[k_f]*1e6:.1f}, wy {w.wy[k_f]*1e6:.1f})")
+    print(f"  radius at end of air      {w.w_eff[-1]*1e6:.2f} um")
+    print(f"  peak intensity facet/launch {w.I_peak[k_f]/w.I_peak[0]:.4f}")
+    print(f"  facet power transmission  {w.T_facet:.5f}")
+    print(f"  power lost at cladding    {w.loss_clad*100:.3f} %   (wall = {w.boundary})")
+    print(f"  return loss (numerical)   {w.return_loss_dB:.2f} dB")
+    if abcd is not None and w.beam.kind == "gaussian":
+        print(f"  return loss (ABCD)        {abcd.return_loss_dB:.2f} dB")
+        print(f"  radius at facet (ABCD)    {abcd.w_facet*1e6:.2f} um")
+    if w.edge_power > 1e-3:
+        print(f"  WARNING: {w.edge_power*100:.2f} % of the power reached the window "
+              f"edge -- result may be affected by wrap-around")
+    print(_SEP2)

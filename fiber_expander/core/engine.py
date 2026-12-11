@@ -1,4 +1,4 @@
-﻿"""
+"""
 engine.py
 =========
 FiberExpanderEngine -- physical propagation of a Gaussian beam through the
@@ -13,7 +13,16 @@ Physics implemented
 - Peak intensity I_peak(z) = 2*P / (pi*w^2)
 - Safety aperture check: w(z) < safety_factor * R_NCF  inside NCF segment
 - Fresnel reflection at flat interface: R_F = ((n1-n2)/(n1+n2))^2
-- Back-reflection overlap integral (power coupling into SMF mode)
+- Back-reflection: the facet reflection returns to the splice after a round
+  trip of 2x in glass; its power coupling into the SMF mode is the exact
+  Gaussian-Gaussian overlap  eta = 4 / [ (w0/w + w/w0)^2
+                                       + (pi n w0 w / (lambda R))^2 ]
+  evaluated at z = 2x.
+- True air waist and far-field divergence.  A flat interface does NOT change
+  the waist radius (w0 stays 5.2 um, only its position moves), so the far-field
+  half-angle  lambda/(pi w0 n_air)  is independent of the NCF length.  The NCF
+  expands the beam *at the facet* (lower intensity, smaller back-reflection),
+  it does not collimate it.
 
 Return value
 ------------
@@ -77,8 +86,11 @@ class PropagationResult:
     --------------
     w_facet       : beam radius at NCF exit facet (= air entry) [m]
     R_facet       : wavefront radius at NCF exit facet [m]
-    theta_FF      : far-field half-angle in air [rad]
-    z_R_air       : Rayleigh range in air from facet [m]
+    theta_FF      : far-field half-angle in air [rad]  = lambda/(pi w0_air n_air)
+    z_R_air       : Rayleigh range of the beam in air [m]
+    w0_air        : true beam-waist radius in air [m]
+    z_waist_air   : waist position measured from the facet [m];
+                    negative = virtual waist behind the facet (diverging beam)
     R_fresnel_smf_ncf : Fresnel power reflectance at SMF-NCF interface
     R_fresnel_ncf_air : Fresnel power reflectance at NCF-Air interface
     eta_return    : back-reflection coupling efficiency into SMF [-]
@@ -87,15 +99,19 @@ class PropagationResult:
 
     Zone profiles
     -------------
-    smf_zone  : ZoneProfile for z in [0, x_ncf]  propagating in SMF glass
-    ncf_zone  : ZoneProfile for z in [x_ncf, 2*x_ncf]  propagating in NCF
-    air_zone  : ZoneProfile for z in [2*x_ncf, ...]  propagating in air
+    smf_zone  : reference -- the SMF mode leaving the fibre directly into air
+                (no NCF), drawn on the same z axis as air_zone
+                (its facet is at z = x_ncf, waist exactly on the facet)
+    ncf_zone  : ZoneProfile for z in [0, x_ncf]  propagating in NCF glass
+    air_zone  : ZoneProfile for z in [x_ncf, x_ncf + air_length]  in air
     """
     # Scalar metrics
     w_facet:            float
     R_facet:            float
     theta_FF:           float          # [rad]
     z_R_air:            float          # [m]
+    w0_air:             float          # [m]
+    z_waist_air:        float          # [m]  (from the facet, <0: behind it)
     R_fresnel_smf_ncf:  float
     R_fresnel_ncf_air:  float
     eta_return:         float
@@ -132,29 +148,24 @@ def _overlap_integral(
     w_ref: float,
     R_ref: float,
     lambda_0: float,
+    n: float = 1.0,
 ) -> float:
     """
-    Power coupling efficiency of the reflected Gaussian beam back into the
-    SMF fundamental mode.
+    Power coupling efficiency of a Gaussian beam (radius w_ref, wavefront
+    radius R_ref, both in a medium of index n) into the SMF mode, which has
+    radius w0_smf and a plane wavefront at the splice.
 
-    Formula (from XML spec):
-        eta = | (2*w0*w_ref) / (w0^2 + w_ref^2) |^2
-              * exp( -2*(pi*w0*w_ref/lambda_0)^2 / R_ref^2 )
+        eta = 4 / [ (w0/w + w/w0)^2 + (pi n w0 w / (lambda_0 R))^2 ]
 
-    The second exponential accounts for the mismatch in wavefront curvature.
-    When R_ref -> inf (planar wavefront), the exponential -> 1.
+    (exact overlap integral of two Gaussians; equals
+    (2 w0 w / (w0^2 + w^2))^2 for a plane wavefront, R -> inf.)
     """
-    amplitude_factor = (2.0 * w0_smf * w_ref) / (w0_smf**2 + w_ref**2)
-    eta_amplitude = amplitude_factor**2
-
-    # Wavefront mismatch term
+    amp = (w0_smf / w_ref + w_ref / w0_smf) ** 2
     if math.isinf(R_ref) or R_ref == 0.0:
-        phase_factor = 1.0
+        curv = 0.0
     else:
-        exponent = -2.0 * (math.pi * w0_smf * w_ref / lambda_0)**2 / R_ref**2
-        phase_factor = math.exp(exponent)
-
-    return eta_amplitude * phase_factor
+        curv = (math.pi * n * w0_smf * w_ref / (lambda_0 * R_ref)) ** 2
+    return 4.0 / (amp + curv)
 
 
 # ---------------------------------------------------------------------------
@@ -241,12 +252,7 @@ class FiberExpanderEngine:
         # matrix is identity: q is continuous.  We simply propagate in glass.
         z_ncf_arr = np.linspace(0.0, ncf_length, num_points)
         q_ncf, w_ncf, R_ncf, I_ncf = self._propagate_zone(
-            q_start=q0,
-            z_arr=z_ncf_arr,
-            n=n_ncf,
-            z_offset=0.0,
-            lam=lam,
-            p=cfg.p_total,
+            q_start=q0, z_arr=z_ncf_arr, n=n_ncf, lam=lam, p=cfg.p_total,
         )
 
         # ------------------------------------------------------------------
@@ -265,19 +271,20 @@ class FiberExpanderEngine:
 
         w_facet = beam_radius(q_at_facet_air, n_air, lam)
         R_facet = wavefront_radius(q_at_facet_air)
-        theta_ff = far_field_divergence(w_facet, n_air, lam)
-        z_R_air = math.pi * w_facet**2 * n_air / lam
+
+        # True waist in air: q = z_w + i z_R  ->  waist where Re(q) = 0.
+        # (The flat interface keeps the waist radius; it only moves it.)
+        z_waist_air = -q_at_facet_air.real
+        z_R_air = q_at_facet_air.imag
+        w0_air = beam_radius(complex(0.0, z_R_air), n_air, lam)
+        theta_ff = far_field_divergence(w0_air, n_air, lam)
 
         # ------------------------------------------------------------------
         # ZONE 2 (air propagation)
         # ------------------------------------------------------------------
         z_air_arr = np.linspace(0.0, air_length, num_points)
         q_air, w_air, R_air, I_air = self._propagate_zone(
-            q_start=q_at_facet_air,
-            z_arr=z_air_arr,
-            n=n_air,
-            z_offset=ncf_length,
-            lam=lam,
+            q_start=q_at_facet_air, z_arr=z_air_arr, n=n_air, lam=lam,
             p=cfg.p_total,
         )
 
@@ -288,18 +295,20 @@ class FiberExpanderEngine:
         R_F_ncf_air = self._fresnel_R(n_ncf, n_air)
 
         # ------------------------------------------------------------------
-        # Back-reflection overlap integral at NCF-Air facet
+        # Back-reflection into the SMF mode
         # ------------------------------------------------------------------
-        # The reflected beam at the facet has the same beam radius as the
-        # forward beam at the facet, but its wavefront is reversed (R -> -R).
-        # We compute how well it couples back into the SMF mode.
+        # The facet reflection travels another x back through the NCF, so at
+        # the splice it is the forward beam after a total path of 2x
+        # (unfolded mirror).  Its coupling into the SMF mode (a plane-wave
+        # waist at the splice) is the exact Gaussian overlap.
+        q_back = free_space(2.0 * ncf_length).transform_q(q0)
         eta_ret = _overlap_integral(
             w0_smf=cfg.smf.w0,
-            w_ref=w_ncf[-1],         # beam radius just before facet (in glass)
-            R_ref=abs(wavefront_radius(q_at_facet_ncf)),
+            w_ref=beam_radius(q_back, n_ncf, lam),
+            R_ref=wavefront_radius(q_back),
             lambda_0=lam,
+            n=n_ncf,
         )
-        # Total return loss = Fresnel reflectance * overlap coupling
         total_return = R_F_ncf_air * eta_ret
         if total_return > 0.0:
             return_loss_dB = -10.0 * math.log10(total_return)
@@ -307,25 +316,18 @@ class FiberExpanderEngine:
             return_loss_dB = float("inf")
 
         # ------------------------------------------------------------------
-        # Build ZoneProfile objects
-        # Note: for the "SMF zone" display we show the virtual propagation
-        # from z=-smf_display_length to z=0 (for comparison purposes).
-        # The actual SMF waist is at z=0.
+        # Reference: the same SMF mode leaving the fibre straight into air,
+        # drawn on the air z axis (its facet / waist at z = ncf_length).
         # ------------------------------------------------------------------
-        smf_display_len = ncf_length if ncf_length > 0 else cfg.ncf_length_fixed
-        z_smf_arr = np.linspace(0.0, smf_display_len, num_points)
+        q_ref0 = q_initial(cfg.smf.w0, n_air, lam)
+        z_ref_arr = z_air_arr
         q_smf, w_smf, R_smf, I_smf = self._propagate_zone(
-            q_start=q0,
-            z_arr=z_smf_arr,
-            n=n_smf,
-            z_offset=0.0,
-            lam=lam,
-            p=cfg.p_total,
+            q_start=q_ref0, z_arr=z_ref_arr, n=n_air, lam=lam, p=cfg.p_total,
         )
 
         smf_zone = ZoneProfile(
-            z=z_smf_arr, w=w_smf, R=R_smf, I=I_smf, q=q_smf,
-            label="SMF-28 (virtual reference)",
+            z=z_ref_arr + ncf_length, w=w_smf, R=R_smf, I=I_smf, q=q_smf,
+            label="Direct SMF-28 exit (no NCF)",
         )
         ncf_zone = ZoneProfile(
             z=z_ncf_arr, w=w_ncf, R=R_ncf, I=I_ncf, q=q_ncf,
@@ -341,6 +343,8 @@ class FiberExpanderEngine:
             R_facet=R_facet,
             theta_FF=theta_ff,
             z_R_air=z_R_air,
+            w0_air=w0_air,
+            z_waist_air=z_waist_air,
             R_fresnel_smf_ncf=R_F_smf_ncf,
             R_fresnel_ncf_air=R_F_ncf_air,
             eta_return=eta_ret,
@@ -408,29 +412,25 @@ class FiberExpanderEngine:
         q_start: complex,
         z_arr: np.ndarray,
         n: float,
-        z_offset: float,
         lam: float,
         p: float,
     ) -> Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
         """
-        Propagate q from z_arr[0] to each z in z_arr within a medium of
-        index n.  Returns (q_arr, w_arr, R_arr, I_arr).
+        Propagate q from z_arr[0] to every z in z_arr inside one homogeneous
+        medium of index n (vectorised free-space ABCD:  q(z) = q_start + dz).
+        Returns (q_arr, w_arr, R_arr, I_arr).
         """
-        N = len(z_arr)
-        q_arr = np.zeros(N, dtype=complex)
-        w_arr = np.zeros(N)
-        R_arr = np.zeros(N)
-        I_arr = np.zeros(N)
-
-        z0 = z_arr[0]
-        for idx, z in enumerate(z_arr):
-            dz = float(z - z0)
-            q = free_space(dz).transform_q(q_start)
-            q_arr[idx] = q
-            w_arr[idx] = beam_radius(q, n, lam)
-            R_arr[idx] = wavefront_radius(q)
-            I_arr[idx] = peak_intensity(w_arr[idx], p)
-
+        dz = np.asarray(z_arr, dtype=float) - float(z_arr[0])
+        if np.any(dz < 0.0):
+            raise ValueError("z_arr must be non-decreasing")
+        q_arr = q_start + dz                      # complex array
+        inv_q = 1.0 / q_arr
+        if np.any(inv_q.imag >= 0.0):
+            raise ValueError("Im(1/q) must be negative for a physical beam")
+        w_arr = np.sqrt(-lam / (math.pi * n * inv_q.imag))
+        with np.errstate(divide="ignore"):
+            R_arr = np.where(inv_q.real == 0.0, np.inf, 1.0 / inv_q.real)
+        I_arr = 2.0 * p / (math.pi * w_arr**2)
         return q_arr, w_arr, R_arr, I_arr
 
     @staticmethod

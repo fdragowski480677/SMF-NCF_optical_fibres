@@ -1,4 +1,4 @@
-﻿"""
+"""
 conftest.py
 ===========
 Shared pytest configuration for fiber_expander test suite.

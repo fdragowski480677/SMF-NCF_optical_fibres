@@ -1,4 +1,4 @@
-﻿"""
+"""
 parameters.py
 =============
 Physical constants and geometry parameters for the SMF-28 -> NCF -> Air

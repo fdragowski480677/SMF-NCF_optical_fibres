@@ -123,7 +123,7 @@ class FiberExpanderPlotter:
         Layout
         ------
             [Plot 1: w(z) profile]    [Plot 2: I_peak(z) log]
-            [Plot 3: I(r) at facet]   [Plot 4: Sweep w_facet & theta_FF]
+            [Plot 3: I(r) at facet]   [Plot 4: Sweep w_facet & return loss]
         """
         fig = plt.figure(figsize=figsize, facecolor=_DARK_BG)
         fig.suptitle(
@@ -163,7 +163,7 @@ class FiberExpanderPlotter:
         Plot 1 — Beam radius w(z) along the propagation axis.
 
         Features:
-        - SMF reference (virtual propagation in SMF glass for same distance)
+        - Direct SMF exit into air (reference, waist on the facet)
         - SMF+NCF actual beam (NCF glass → air)
         - Vertical dashed lines at splice (z=0) and exit facet (z=x_ncf)
         - NCF cladding physical boundary (safety limit line)
@@ -172,14 +172,12 @@ class FiberExpanderPlotter:
         cfg = self.cfg
         x   = res.ncf_length
 
-        # --- SMF reference: propagate from waist through same total length
-        total_len = x + res.air_zone.z[-1] - x   # = air_zone spans
         z_ncf_mm  = res.ncf_zone.z * 1e3           # [mm]
         z_air_mm  = res.air_zone.z * 1e3           # [mm]
         w_ncf_um  = res.ncf_zone.w * 1e6           # [um]
         w_air_um  = res.air_zone.w * 1e6           # [um]
 
-        # SMF reference over same z range (continues in SMF glass medium)
+        # Reference: the SMF mode leaving the fibre directly into air
         z_smf_mm  = res.smf_zone.z * 1e3
         w_smf_um  = res.smf_zone.w * 1e6
 
@@ -193,9 +191,9 @@ class FiberExpanderPlotter:
                 label="Air propagation", zorder=4)
         ax.plot(z_air_mm, -w_air_um, color=_COLOR_AIR, zorder=4)
 
-        # --- SMF reference (same distance in SMF glass)
+        # --- Reference: direct SMF exit into air (same facet position)
         ax.plot(z_smf_mm, w_smf_um,  color=_COLOR_SMF, linestyle="--",
-                alpha=0.75, label="SMF reference", zorder=3)
+                alpha=0.75, label="Direct SMF exit (no NCF)", zorder=3)
         ax.plot(z_smf_mm, -w_smf_um, color=_COLOR_SMF, linestyle="--",
                 alpha=0.75, zorder=3)
 
@@ -229,7 +227,9 @@ class FiberExpanderPlotter:
         ax.set_ylabel("Beam Radius w(z)  [µm]")
         ax.set_title("Plot 1  —  Beam Profile Evolution w(z)")
         ax.legend(fontsize=7.5, loc="upper left")
-        ax.set_ylim(-cfg.ncf.R * 1e6 * 1.15, cfg.ncf.R * 1e6 * 1.15)
+        y_top = 1.12 * max(float(np.max(w_air_um)), float(np.max(w_smf_um)),
+                           cfg.ncf.R * 1e6 * 1.15)
+        ax.set_ylim(-y_top, y_top)
 
         # Annotation: expansion ratio
         ax.annotate(
@@ -270,7 +270,7 @@ class FiberExpanderPlotter:
                     label="Air propagation", zorder=4)
         ax.semilogy(z_smf_mm, I_smf, color=_COLOR_SMF,
                     linestyle="--", alpha=0.75,
-                    label="SMF reference", zorder=3)
+                    label="Direct SMF exit (no NCF)", zorder=3)
 
         ax.axvline(res.ncf_length * 1e3, color=_COLOR_OPT,
                    linestyle=":", linewidth=1.2,
@@ -347,7 +347,7 @@ class FiberExpanderPlotter:
 
     def _plot4_sweep(self, ax: plt.Axes) -> None:
         """
-        Plot 4 — NCF sweep: w_facet and theta_FF vs NCF length x.
+        Plot 4 — NCF sweep: w_facet and return loss vs NCF length x.
         Dual y-axes, optimal x_opt highlighted, safety truncation shown.
         """
         sw  = self.sweep
@@ -355,14 +355,14 @@ class FiberExpanderPlotter:
 
         x_mm       = sw.x_arr * 1e3
         w_um       = sw.w_facets * 1e6
-        theta_deg  = np.degrees(sw.theta_ffs)
+        rl_db      = sw.return_loss_dB
         safe       = sw.safe_flags
 
         # Split safe vs unsafe
         w_safe   = np.where(safe, w_um,    np.nan)
         w_unsafe = np.where(~safe, w_um,   np.nan)
-        t_safe   = np.where(safe, theta_deg, np.nan)
-        t_unsafe = np.where(~safe, theta_deg, np.nan)
+        t_safe   = np.where(safe, rl_db, np.nan)
+        t_unsafe = np.where(~safe, rl_db, np.nan)
 
         ax2 = ax.twinx()
 
@@ -372,11 +372,11 @@ class FiberExpanderPlotter:
         ax.plot(x_mm, w_unsafe, color=_COLOR_NCF, linewidth=1.0,
                 linestyle="--", alpha=0.45, label="w_facet  (unsafe)", zorder=3)
 
-        # theta_FF axis (right)
+        # return-loss axis (right)
         ax2.plot(x_mm, t_safe,   color=_COLOR_THETA, linewidth=2.0,
-                 label="θ_FF  (safe)", zorder=4)
+                 label="Return loss  (safe)", zorder=4)
         ax2.plot(x_mm, t_unsafe, color=_COLOR_THETA, linewidth=1.0,
-                 linestyle="--", alpha=0.45, label="θ_FF  (unsafe)", zorder=3)
+                 linestyle="--", alpha=0.45, label="Return loss  (unsafe)", zorder=3)
 
         # Safety limit line on w_facet axis
         w_limit_um = cfg.ncf.safety_factor * cfg.ncf.R * 1e6
@@ -409,13 +409,13 @@ class FiberExpanderPlotter:
         ax.set_xlabel("NCF Length x  [mm]")
         ax.set_ylabel("Exit Beam Radius w_facet  [µm]",
                       color=_COLOR_NCF)
-        ax2.set_ylabel("Far-Field Divergence θ_FF  [deg]",
+        ax2.set_ylabel("Return loss of the facet  [dB]  (higher = better)",
                        color=_COLOR_THETA)
         ax.tick_params(axis="y", colors=_COLOR_NCF)
         ax2.tick_params(axis="y", colors=_COLOR_THETA)
         ax2.set_facecolor(_PANEL_BG)
 
-        ax.set_title("Plot 4  —  NCF Length Sweep: w_facet & θ_FF vs x")
+        ax.set_title("Plot 4  —  NCF Length Sweep: w_facet & return loss vs x")
 
         # Combined legend
         handles_1, labels_1 = ax.get_legend_handles_labels()

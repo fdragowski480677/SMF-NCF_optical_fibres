@@ -1,4 +1,9 @@
-*.xml
-*cache*
-*init*
-*.png
+__pycache__/
+.pytest_cache/
+*.pyc
+.venv/
+venv/
+# generated output (docs/ is tracked on purpose)
+/*.png
+/*.gif
+/*.mp4
